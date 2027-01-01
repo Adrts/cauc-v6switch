@@ -2,6 +2,7 @@
 #ifndef V6CORE_SRC_ADAPTER_HPP
 #define V6CORE_SRC_ADAPTER_HPP
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>

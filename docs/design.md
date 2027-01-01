@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 | --- | --- |
 | 项目名称 | cauc-v6switch（CAUC IPv6 Switch） |
-| 版本 | v0.30（实现稿；GUI 迁移 Tkinter，PySide6 完全移除；onedir 分发约 27.1MB，就地运行） |
-| 日期 | 2026-10-18 |
+| 版本 | v0.32（实现稿；构建系统按 venv/deps/dll/package 目标重构；启动新增 IPv6 外网连通性自检；GUI 迁移 Tkinter，PySide6 完全移除；onedir 分发约 27MB，就地运行） |
+| 日期 | 2026-12-01 |
 | 性质 | 练手 / 技术栈测试型小工具 |
 | 核心测试目标 | **动态链接库（DLL）的封装与 FFI 调用**（主链路 Python ctypes；多语言样例暂缓） |
 | 适用范围 | 仅针对 CAUC（中国民航大学）校内网络环境 |
@@ -79,8 +79,9 @@
 | FR-6 | DNS64 配置：`config.yaml`（便携式，与程序同目录）定义启用地址列表（顺序即写入序，最多取前 10 条，超出忽略）；GUI 只读预览，修改经编辑配置文件；首次运行自动生成默认配置 | ① 应用 |
 | FR-7 | 图形界面：适配器列表、状态面板、切换/重置按钮、DNS64 配置预览、底部状态栏 | ① GUI |
 | FR-8 | 终端 CLI 入口：子命令（`list`/`set-ipv4`/`set-dns`/`reset`），**开发期工具**，与 GUI 共用编排封装；仅用于开发调试与自动化验证，**不随包分发**（见 §5.6） | ① CLI（开发期） |
+| FR-9 | IPv6 外网连通性自检：GUI 启动时在 Python 侧 ping 一个外部 IPv6 地址（有地址不代表外网可达），连通才进入主界面；不通弹窗"IPv6 外网不通"并退出 | ① 应用 |
 
-> 多语言最小调用样例（原 FR-9）**暂缓不做**（已决策，见 §4.2）；DLL 契约语言中立，未来可作为独立练手任务随时补做，不计入当前交付范围。
+> 多语言最小调用样例**暂缓不做**（已决策，见 §4.2）；DLL 契约语言中立，未来可作为独立练手任务随时补做，不计入当前交付范围。
 
 > "一键切换 IPv6-only"不是独立 DLL 函数，而是按固定顺序组合 **FR-3 → FR-2**（先设 IPv6 DNS64，后关 IPv4）的编排操作；编排封装于应用层 `core_ops.py`（GUI/CLI 共用），顺序铁律见 §11。
 
@@ -140,6 +141,10 @@
 ```
 入口：① GUI 启动（python -m v6switch；交付唯一入口）
       （② 终端 CLI v6switch <cmd> 仅开发期使用，与 GUI 共用 bindings 与 core_ops；两入口启动时均自检提权，无权限 runas 重启）
+ │
+ ▼
+[步骤0] IPv6 外网连通性自检（GUI：应用层 ping.exe -6 探测外部 IPv6 地址）
+ │         不通 → 弹窗"IPv6 外网不通" → 退出（不进入主界面）
  │
  ▼
 [步骤1] 罗列网络连接（v6_list_adapters → JSON，含地址与 DNS）
@@ -323,11 +328,12 @@ DLL 执行后不自动回读，调用方刷新列表（看 `ipv4[]`/`dns_v6`）�
 - **线程模型（强制）**：所有 DLL 操作一律经 **后台线程（`threading.Thread`）**执行（`INetCfg Apply` 与 netsh 子进程耗时秒级，GUI 主线程直调会冻结界面、违反 NFR-2"全程有反馈"）；工作线程就地读取错误并转异常，结果/异常对象经 `queue.Queue` 回传，主线程以 `root.after` 周期轮询取出后渲染与弹窗（Tk 控件非线程安全，禁止工作线程直接操作控件）；
 - **编排封装**（`core_ops.py`）：`switch_to_ipv6(if_index, name, dns)` 与 `reset(if_index, name)` 两个高层函数，固化两条铁律：**执行前 `if_index`↔`name` 配对二次校验**（重新罗列并比对，不符提示刷新重选，防目标消失后索引被复用导致误操作，见 §5.1.4）与**先 DNS 后关 IPv4 的切换顺序**；GUI 与 CLI 一律调它，禁止各自拼 DLL 调用序列；
 - **提权**：启动时经 advapi32 读取进程令牌 `TokenElevation` 检测（与 DLL 侧 `is_elevated` 同源判定；`shell32.IsUserAnAdmin()` 已被微软文档标注"可能被修改或不可用"，不采用）；无权限以 `ShellExecuteW(..., "runas", sys.executable, ...)` 重启自身（触发一次 UAC），拒绝降权运行；
+- **启动连通性自检**（`connectivity.py`，FR-9）：提权后、加载 DLL/主窗口前，用系统 `ping.exe -6 -n 1`（`GetSystemDirectoryW` 绝对路径）探测外部 IPv6 地址（默认 `2400:3200::1`，模块常量可调）；以「退出码 0 且输出含回复时延」双重判定，避免"目标不可达"回执误判；不通弹窗"IPv6 外网不通"后退出；
 - **依赖**：交付依赖 Tkinter（Python 标准库，随解释器提供）+ PyYAML（config.yaml 解析，随 PyInstaller 打包）；开发期另需 pytest + pyinstaller（`[dev]` extras）；CLI 使用纯 print 输出（不引入 rich）；venv 管理。
 
 ### 5.3 界面设计（Tkinter / ttk）
 
-界面元素由交互需求反推（FR-1~FR-7、NFR-2/3/4），分五个功能区。实际布局与视觉样式见 §5.3.3（已落地）。
+界面元素由交互需求反推（FR-1~FR-7、FR-9、NFR-2/3/4），分五个功能区。实际布局与视觉样式见 §5.3.3（已落地）。
 
 #### 5.3.1 界面元素规范
 
@@ -364,6 +370,7 @@ DLL 执行后不自动回读，调用方刷新列表（看 `ipv4[]`/`dns_v6`）�
 | E2 DLL 缺失弹窗 | 启动加载失败提示 | `bindings` 按 §5.6 探测顺序找不到 DLL → 弹窗说明缺 `v6core.dll` 及应放置位置，确认后退出 |
 | E3 二次确认对话框 | 危险操作防呆（NFR-3） | `tkinter.messagebox.askyesno`；切换/重置前必弹，文案含目标适配器名 + 动作后果 |
 | E4 底部状态栏 | 执行状态与防并发指示（NFR-2/4） | 空闲"就绪"；执行中"执行中…"且 C2/C3/A3 禁用；完成"切换完成/重置完成"；失败"操作失败：<错误摘要>"；E1 提权标签并列其内 |
+| E5 IPv6 外网不通弹窗 | 启动连通性自检失败提示（FR-9） | MainWindow 创建前（Tk 根窗口已创建并隐藏）在应用层 ping 外部 IPv6 地址；失败 → `messagebox.showerror("IPv6 外网不通", ...)`，确认后退出，不进入主界面 |
 
 #### 5.3.2 控件可用性规则
 
@@ -383,7 +390,7 @@ DLL 执行后不自动回读，调用方刷新列表（看 `ipv4[]`/`dns_v6`）�
 **实际布局（已按骨架落地）**：根窗口 `grid` 三行（拉伸比 3:2:2）+ 分隔线 + 底部状态栏——A「网络连接」（`ttk.Treeview` 单选行，行高按字体自适应（100% 缩放下 30px），列＝名称/描述/状态/IP 摘要/IPv4 状态；底部一行：显示虚拟适配器复选框 + 刷新按钮）→ B「当前状态」（固定高度 `Canvas` 表单：模式/IPv4 地址/IPv6 地址/DNS，地址过长时面板内部纵向滚动，不改变面板高度，避免选中不同适配器时上方列表跳动）→ C「操作」（单行：左侧 DNS64 启用条数提示，右侧按钮：切换 IPv6-only、重置）。**分区呈现**：A/B/C 各为白底卡片（1px `#D8DEE7` 边框，标题前 3px `#3D6FB4` 强调竖条 + 加粗标题 + 标题下 `#EAEEF4` 通栏细线），卡片间距 6–12px，靠底色对比与明确边界区分功能区；状态栏以通栏细线与操作区隔开。状态栏左＝执行状态、右＝提权标识。**视觉样式**：窗口底色 `#F2F4F7`，卡片正文 `#1F2937`、辅助文字 `#5B6675`，DNS64 配置错误以 `#C0392B` 标示；ttk 按钮/表格/滚动条保持 Windows 原生主题；窗口/任务栏图标使用包内资源 `resources/appicon.png`（`tk.PhotoImage` + `root.iconphoto`；frozen 下经 `--add-data` 收集到 `_internal/v6switch/resources`（`sys._MEIPASS`），与运行时 `__file__` 相对定位一致；exe 文件本体图标即"桌面图标"暂未定制）。启动时声明 DPI 感知，避免高缩放下发虚。DNS64 预览异常态以红色文字标示。启动即采用最小尺寸（按"固定区完整显示 + 列表区约 140px（标题行 + 约 3 行数据）"计算，且不超过任务栏外可用区域）并居中，用户可自行放大；窗口变小时仅列表区收缩，状态面板、操作按钮与状态栏始终完整可见；各列宽度随表格宽度按比例分配，最小窗口下所有列均完整可见（§11）。
 
 - **构建/打包**：开发期直接 `python -m v6switch` 运行；分发由根 `Makefile` 的 `make` 打包流程调 PyInstaller 生成 onedir 目录（`--noconsole`，免解压、就地运行），详见 §5.6；
-- **选型说明**：Tkinter/ttk 为 Python 标准库，零第三方依赖、启动快（onedir 无需启动时解压）；分发目录实测约 27.1MB（其中 exe 本体 2.3MB）；界面保持系统原生观感，重心仍是链路与 FFI 正确性，不做复杂界面动效。
+- **选型说明**：Tkinter/ttk 为 Python 标准库，零第三方依赖、启动快（onedir 无需启动时解压）；分发目录实测约 26.9MB（其中 exe 本体 2.39MB）；界面保持系统原生观感，重心仍是链路与 FFI 正确性，不做复杂界面动效。
 
 ---
 
@@ -426,6 +433,7 @@ dns64:
 | 场景 | 处理 |
 | --- | --- |
 | 应用未提权 | 启动时检测，`runas` 重启自身（一次 UAC）；用户拒绝提权则退出并说明 |
+| IPv6 外网不通（有地址无出口） | GUI 启动时应用层 ping 外部 IPv6 地址失败 → 弹窗"IPv6 外网不通"并退出，不进入主界面（`connectivity.py`，目标地址与超时为模块常量） |
 | 目标接口不存在/列表已变化 | `core_ops` 执行前 `if_index`↔`name` 配对二次校验，不符提示刷新重选；DLL 侧匹配不到 → `V6_ERR_PARAM` |
 | 连接名含空格/中文/特殊字符 | 跨边界只传 `if_index`（纯数字，无编码歧义）；DLL 内部转 UTF-16 并对 netsh 命令行转义 |
 | DLL 函数失败 | 负错误码 + `v6_last_error`；若 DNS 已设成功而关闭 IPv4 失败，`core_ops` 提示并建议执行 `v6_reset` 恢复 |
@@ -434,23 +442,28 @@ dns64:
 
 ### 5.6 构建与交付（Make）
 
-根目录 `Makefile` 统一管理编译与打包（Windows 下命令为 `mingw32-make`，可别名 `make`）：
+根目录 `Makefile` 统一管理编译与打包（Windows 下命令为 `mingw32-make`，可别名 `make`），按阶段拆为独立目标（可单独执行，也可 `make` 全量）：
 
 | 目标 | 动作 | 产物 |
 | --- | --- | --- |
-| `make` | ① 逐源文件编译 `.o`（`build/obj/`，模式规则匹配 `v6core/src/` 与 `util/`，任一头文件变更全量重编）→ 统一链接（`-static-libgcc -static-libstdc++`，链接 iphlpapi/ole32 等），增量编译，DLL 直接输出到交付目录；② venv 内 PyInstaller 以 **onedir** 打包（`--noconsole`，**不内嵌 DLL**），产物同步到 `dist/v6switch/`；③ 生成 `build/compile_commands.json` 供 clangd 使用 | `dist/v6switch/`（目录，含 `v6core.dll`）+ `build/compile_commands.json` |
-| `make clean` | 清理中间产物与产物（含 `build/`、`dist/`） | — |
+| `make` | 依次执行 `deps → dll → compile-db → package`（全量构建） | `dist/v6switch/`（目录，含 `v6core.dll`）+ `build/compile_commands.json` |
+| `make venv` / `make deps` | 创建 `app/.venv`（缺失时）；安装 `app[dev]`（PyYAML / pytest / PyInstaller），依赖清单变化自动重装 | `app/.venv/` |
+| `make dll` | 逐源文件编译 `.o`（`build/obj/`，保留源码子目录，任一头文件变更全量重编）→ 统一链接（`-static -pthread`，静态链接 C/C++ 运行时与 winpthread，链接 iphlpapi/ole32 等），增量编译 | `dist/v6switch/v6core.dll` |
+| `make compile-db` | 生成 clangd 编译数据库 | `build/compile_commands.json` |
+| `make package` | venv 内 PyInstaller 以 **onedir** 打包（`--noconsole`，**不内嵌 DLL**），产物同步到交付目录 | `dist/v6switch/v6switch.exe` + `_internal/` |
+| `make clean` | 清理产物与中间目录（`dist/`、`build/`、egg-info、缓存），**保留 venv** | — |
+| `make distclean` | `clean` + 删除 `app/.venv` | — |
 
 - **分发形态为目录（就地运行，无启动解压）**：`dist/v6switch/` 内含 `v6switch.exe`（GUI 入口）+ `_internal/`（Python 运行时、Tcl/Tk 与标准库）+ `v6core.dll`（C ABI 库，**不内嵌**）+ `config.yaml`（首次运行生成，构建时保留用户已有配置）。exe 直接在该目录运行，不从 `%TEMP%` 解压；exe 从**自身同目录**加载 `v6core.dll`，`bindings` 探测顺序：① exe/主模块同目录 → ② 开发期 `dist/v6switch/`（兼容旧 `dist/`）→ ③ 加载失败弹窗提示缺 DLL；`make` 打包步骤不使用 `--add-binary`（DLL 永不内嵌），仅用 `--add-data` 收集应用图标资源 `resources/`（`--specpath build` 下源路径须经 make `abspath` 定位）；
 - **构建目录与交付目录分离**：DLL 由编译器直接链接到 `dist/v6switch/`；PyInstaller 先输出到 `build/pyinstaller-dist/v6switch/`，再由 `tools/sync_onedir.py` 同步到 `dist/v6switch/`——清空除 `config.yaml`、`v6core.dll` 外的旧文件，并在首次从旧的单文件分发迁移时把 `dist/config.yaml` 迁移（移动）进新目录，避免构建覆盖用户 DNS64 配置；
 - **配置文件便携化**：`config.yaml` 不内嵌、不随包分发；首次运行生成于 exe 同目录（onedir 下即 `dist/v6switch/config.yaml`，双模式定位规则见 §5.4），与"程序同目录"原则一致；
 - **打包入口收敛为 GUI 单入口**：`--noconsole` 生成窗口子系统 exe，无控制台句柄，无法承载 CLI。故交付包只含 GUI；CLI 入口仅存在于源码/开发环境（`python -m v6switch.cli`）。**不做**"按参数分支让同一 exe 兼作 GUI/CLI"的方案（否则要么破坏 `--noconsole`、要么 GUI 启动闪控制台窗口）。打包入口为 `app/run.py`（包外脚本、绝对导入）——包内 `__main__.py` 含相对导入，直接作 PyInstaller 脚本入口会因无包上下文而失败；
-- 工具链前置：llvm-mingw（clang++ + mingw-w64 UCRT 头/库，`D:\Toolchains\llvm-mingw-*`，与项目根 `.clangd` 一致；编译器经根 Makefile 的 CXX 变量指定，命令行可覆盖）、Python ≥ 3.11 venv（`pyproject.toml` 含 pyinstaller）。
-- **venv 自动管理**：Makefile 显式 `VENV := app/.venv`；缺失时自动创建并安装 `app[dev]`。测试不在 Makefile 中暴露，按需执行 `app\.venv\Scripts\python -m pytest tests/python`（先 `make` 生成真实 DLL）。
-- **clangd 编译数据库**：`make` 每次调用 `tools/gen_compile_commands.py` 生成 `build/compile_commands.json`（逐源文件写入与 Makefile 一致的 `-I/-D/标准` 选项）；项目根 `.clangd` 通过 `CompilationDatabase: ./build` 指向该文件，打开源码即可获得准确索引与跳转。
-- **打包体积（§10 落地）**：GUI 改用 Tkinter 后无需任何 Qt 裁剪脚本；应用不使用 TLS，Makefile 仅排除 `ssl/_ssl`（避免打入约 0.5MB 的 libssl），其余模块由 PyInstaller 按实际导入收集。PyInstaller 经 tkinter 钩子自动收集 `_tkinter.pyd`、`tcl90.dll`/`tcl9tk90.dll` 与 Tcl/Tk 运行时，onedir 交付目录实测约 **27.1MB / 69 个文件**（exe 本体 2.3MB；旧的 onefile 压缩包约 12.6MB，但每次启动需解压到 `%TEMP%`）。
-- **make clean 为 python 实现**：scoop GNU Make 环境下 `$(COMSPEC)` 展开为空，cmd 内嵌式写法必然失败；改为系统 `python -c` 执行 `shutil.rmtree`，任何 shell 下行为一致（会一并删除 `dist/v6switch/config.yaml` 用户配置，执行前需自行备份）。
-- **Makefile 构建规范（实现期沉淀）**：① 目录创建统一走 `MKDIR` 变量（python `os.makedirs`）——scoop make（cmd shell）与 Git Bash make（sh shell）下 `mkdir` 语义/路径写法不兼容，python 实现双环境一致；② 构建输出外显 `CXX <源文件>` / `LD dist/v6switch/v6core.dll` / `PYINSTALLER dist/v6switch` / `COMPILE_DB ...`，完整命令行以 `@` 静默，`make V=1` / `make PI_LOGFLAGS=--log-level=DEBUG` 可恢复；③ PyInstaller INFO 刷屏经 `export PYI_LOG_LEVEL = WARN` 压制（其 `--log-level` 在 6.22 仅 setLevel 子 logger，拦不住 basicConfig 层面的启动横幅；`export` 对 cmd/sh recipe 环境均生效）；④ onedir 打包加 `--noconfirm`（构建目录固定，避免交互式确认），并先生成到 `build/pyinstaller-dist/` 再同步，交付目录中的 `config.yaml` 不被清理。
+- 工具链前置：clang++（mingw-w64 UCRT 头/库；Windows 下默认取 PATH 中的 `clang++.exe`，`make CXX=...` 可覆盖；Make 内置默认值 `g++` 在 Makefile 中被显式替换）、Python ≥ 3.11 venv（`pyproject.toml` 含 pyinstaller）。posix 线程模型工具链（如 winlibs clang）需在链接期加 `-static -pthread`，将 winpthread 静态并入 DLL，避免额外 `libwinpthread-1.dll` 依赖。
+- **venv 自动管理**：Makefile 显式 `VENV_DIR := app/.venv`；缺失时仅用系统 Python 引导创建（`BOOT_PY ?= python`），其后所有步骤一律走 venv 内解释器；依赖安装以 venv 内 `.deps.stamp` 为戳（`pyproject.toml` 变化才重装，`make clean` 不触发重装）。测试不在 Makefile 中暴露，按需执行 `app\.venv\Scripts\python -m pytest tests/python`（先 `make` 生成真实 DLL）。
+- **clangd 编译数据库**：`make` 每次调用 `tools/gen_compile_commands.py` 生成 `build/compile_commands.json`（逐源文件写入与 Makefile 一致的 `-I/-D/标准` 选项与目标文件路径）；在项目根放置本地 `.clangd`（不入库，内容 `CompilationDatabase: ./build`）后，打开源码即可获得准确索引与跳转。
+- **打包体积（§10 落地）**：GUI 改用 Tkinter 后无需任何 Qt 裁剪脚本；应用不使用 TLS，Makefile 仅排除 `ssl/_ssl`（避免打入约 0.5MB 的 libssl），其余模块由 PyInstaller 按实际导入收集。PyInstaller 经 tkinter 钩子自动收集 `_tkinter.pyd`、`tcl90.dll`/`tcl9tk90.dll` 与 Tcl/Tk 运行时，onedir 交付目录实测约 **27MB / 68 个文件**（exe 本体 2.4MB；旧的 onefile 压缩包约 12.6MB，但每次启动需解压到 `%TEMP%`）。
+- **clean/distclean 为 python 实现**：scoop GNU Make 环境下 `$(COMSPEC)` 展开为空，cmd 内嵌式写法必然失败；改用系统 Python（`BOOT_PY`）执行 `shutil.rmtree`，任何 shell 下行为一致，且避免 venv 内解释器自删自身目录时的文件占用；`clean` 会一并删除 `dist/v6switch/config.yaml` 用户配置，执行前需自行备份。
+- **Makefile 构建规范（实现期沉淀）**：① 目录创建统一走目录目标 + venv 内 Python `pathlib.mkdir`——scoop make（cmd shell）与 Git Bash make（sh shell）下 `mkdir` 语义/路径写法不兼容，python 实现双环境一致；② 构建输出外显 `VENV` / `DEPS` / `CXX <源文件>` / `LD dist/v6switch/v6core.dll` / `PYINSTALLER dist/v6switch` / `COMPILE_DB ...`，完整命令行以 `@` 静默，`make V=1` 可恢复；③ PyInstaller INFO 刷屏经 `export PYI_LOG_LEVEL = WARN` 压制（其 `--log-level` 在 6.22 仅 setLevel 子 logger，拦不住 basicConfig 层面的启动横幅；`export` 对 cmd/sh recipe 环境均生效）；④ onedir 打包加 `--noconfirm`（构建目录固定，避免交互式确认），并先生成到 `build/pyinstaller-dist/` 再同步，交付目录中的 `config.yaml` 不被清理；⑤ 目标文件按源码相对路径落盘（`build/obj/util/error.o`），避免不同目录同名源文件互相覆盖。
 
 ---
 
@@ -458,7 +471,7 @@ dns64:
 
 | 部分 | 选型 | 理由 | 备选 |
 | --- | --- | --- | --- |
-| ② DLL | C++（llvm-mingw：clang++ + mingw-w64 UCRT）+ Make，导出 C ABI | 本机工具链为 llvm-mingw（`D:\Toolchains\llvm-mingw-*`，与 `.clangd` 一致；头/库沿用 mingw-w64）；`extern "C" __declspec(dllexport)` 在 clang 下同样生效，x64 调用约定统一，C ABI 是全部四种环境语言互操作的唯一货币；静态链接 C++ 运行时（`-static-libgcc -static-libstdc++`）保持单 DLL 零依赖（NFR-1） | MSVC + CMake；TDM-GCC（`D:\Toolchains\tdm64-gcc-*`） |
+| ② DLL | C++（llvm-mingw：clang++ + mingw-w64 UCRT）+ Make，导出 C ABI | 本机工具链为 clang++（mingw-w64 UCRT；Makefile 默认取 PATH，`CXX` 可覆盖；与本地 `.clangd` 索引一致；头/库沿用 mingw-w64）；`extern "C" __declspec(dllexport)` 在 clang 下同样生效，x64 调用约定统一，C ABI 是全部四种环境语言互操作的唯一货币；静态链接 C/C++ 运行时与 winpthread（`-static -pthread`）保持单 DLL 零额外依赖（NFR-1） | MSVC + CMake；TDM-GCC（`D:\Toolchains\tdm64-gcc-*`） |
 | ① 应用层 | Python ≥ 3.11（venv）：Tkinter GUI（交付）+ CLI（开发期），ctypes | 同语言合并单进程；ctypes FFI 成熟；Tkinter 为标准库，零第三方 GUI 依赖、启动快、打包体积小；交付仅 GUI，CLI 不进包 | GUI 可换 PySide6（观感更现代，体积显著增大）；FFI 可换 Go（`syscall`）/ Node.js（`koffi`） |
 | 工程管理 | **Make**（根 `Makefile`）：`make` 编译 v6core.dll、PyInstaller 以 onedir 打包应用并生成 clangd 编译数据库 | 一条命令串起编译→打包→索引；**最终产物为 `dist/v6switch/` 目录**（详见 §5.6） | CMake + 手工脚本 |
 | FFI 样例 | 暂缓（见 §4.2） | 主产品保留 Python ctypes 单链路；DLL 契约语言中立，样例可作为后续练手任务随时补做 | C / Go / Node.js |
@@ -471,7 +484,7 @@ dns64:
 
 ```
 cauc-v6switch/
-├── Makefile                     # 工程管理：make / make clean
+├── Makefile                     # 工程管理：make / make venv|deps|dll|compile-db|package|clean|distclean
 ├── docs/                        # 文档（本文件）
 │   └── design.md
 ├── tools/
@@ -492,6 +505,7 @@ cauc-v6switch/
 │   │   ├── gui.py               # Tkinter 界面
 │   │   ├── core_ops.py          # 切换/重置编排（身份校验 + 顺序铁律，GUI/CLI 共用）
 │   │   ├── presets.py           # config.yaml 读写（便携式定位：frozen→exe 目录 / dev→app/）
+│   │   ├── connectivity.py      # 启动 IPv6 外网连通性自检（ping.exe -6，不经 DLL）
 │   │   ├── admin.py             # 提权检测 + runas 重启自身
 │   │   ├── resources/appicon.png  # 窗口/任务栏图标（--add-data 随包收集）
 │   │   └── bindings/v6core.py   # ctypes 绑定封装
@@ -499,7 +513,7 @@ cauc-v6switch/
 │   ├── config.yaml              # 开发期运行生成（不入库）
 │   └── pyproject.toml
 ├── tests/
-│   └── python/                  # 纯 Python 用例（mock DLL + core_ops/presets/admin）+ GUI 隐藏窗口用例
+│   └── python/                  # 纯 Python 用例（mock DLL + core_ops/presets/connectivity/admin）+ GUI 隐藏窗口用例
 │                                #   + 真实 DLL 端到端用例（仅只读/参数拒绝类；缺 dist/v6switch/v6core.dll 时自动跳过）
 └── dist/                        # 最终产物：dist/v6switch/（exe + _internal + v6core.dll；config.yaml 首次运行生成于 exe 旁）
                                 # build/：中间产物 + compile_commands.json（make 生成，不入库）
@@ -522,7 +536,7 @@ cauc-v6switch/
 | 切换序列（`v6_set_ipv6_dns` → `v6_set_ipv4(0)`）全流程 | **人工**（验收第 3/4 条） | 解析全程不断、NAT64 可达 |
 | `v6_reset` 往返（切换后重置恢复默认） | **人工**（验收第 7 条） | 恢复自动获取 |
 
-**测试分层（单语言）**：① **端到端**（pytest 直调 `bindings`/ctypes，需真实 DLL）——仅覆盖上表"自动"行（只读与参数拒绝类，不改动网络配置），并吸收原 C++ 单测面（JSON 结构、UTF-8↔UTF-16 中文往返、参数校验、`v6_last_error` 截断、线程局部语义）；② **纯 Python 单测**（mock DLL，无需真实 DLL）——`core_ops` 编排（`if_index`↔`name` 校验、先 DNS 后关 IPv4 顺序）、`bindings` 封装（缓冲扩容重试、错误码转异常）、`presets` 配置解析、`admin.is_admin()` 只读冒烟（TokenElevation 真实调用）、GUI 线程模型（`run_async` 后台线程调度与队列回传）与 **MainWindow 隐藏窗口用例**（默认选中、选中态与控件可用性矩阵、虚拟适配器过滤、刷新同步、加载失败分支）；③ **网络变更类操作（IPv4 开关、切换序列、reset 往返）全部为人工测试**，经 CLI/GUI 真机执行（见手动验收清单）。**不设 C++ 单元测试载体**（取舍与残留风险见 §10）。GUI 用例创建隐藏的 `tk.Tk` 根窗口，不弹窗、不提权；无图形环境时自动跳过。
+**测试分层（单语言）**：① **端到端**（pytest 直调 `bindings`/ctypes，需真实 DLL）——仅覆盖上表"自动"行（只读与参数拒绝类，不改动网络配置），并吸收原 C++ 单测面（JSON 结构、UTF-8↔UTF-16 中文往返、参数校验、`v6_last_error` 截断、线程局部语义）；② **纯 Python 单测**（mock DLL，无需真实 DLL）——`core_ops` 编排（`if_index`↔`name` 校验、先 DNS 后关 IPv4 顺序）、`bindings` 封装（缓冲扩容重试、错误码转异常）、`presets` 配置解析、`connectivity` 连通性判定（mock ping.exe 输出：成功/超时/不可达/执行异常）、`admin.is_admin()` 只读冒烟（TokenElevation 真实调用）、GUI 线程模型（`run_async` 后台线程调度与队列回传）与 **MainWindow 隐藏窗口用例**（默认选中、选中态与控件可用性矩阵、虚拟适配器过滤、刷新同步、加载失败分支）；③ **网络变更类操作（IPv4 开关、切换序列、reset 往返）全部为人工测试**，经 CLI/GUI 真机执行（见手动验收清单）。**不设 C++ 单元测试载体**（取舍与残留风险见 §10）。GUI 用例创建隐藏的 `tk.Tk` 根窗口，不弹窗、不提权；无图形环境时自动跳过。
 
 **手动验收清单**（CAUC 校内网络真机）：
 
@@ -533,7 +547,8 @@ cauc-v6switch/
 4. 切换后可解析 IPv4-only 域名并经 NAT64 访问；
 5. 选择目标后、执行前人为变更网络连接（插入 USB 网卡/启用虚拟交换机/拔出目标），验证 `if_index`↔`name` 二次校验拒绝执行或安全失败，**无误操作其他接口**；
 6. **仅用终端 CLI（开发期入口）完成"重置"**：验证 CLI 与 GUI 共用 core_ops、行为一致（该路径仅开发期可用，交付包不提供）；
-7. 重置后 `ipconfig /all` 确认 IPv4 恢复、IPv6/IPv4 DNS 恢复自动获取。
+7. 重置后 `ipconfig /all` 确认 IPv4 恢复、IPv6/IPv4 DNS 恢复自动获取；
+8. 断开 IPv6 外网（或临时禁用本机 IPv6）后启动 GUI：应弹窗"IPv6 外网不通"并退出，不进入主界面；恢复外网后启动可正常进入。
 
 ---
 
@@ -564,11 +579,12 @@ cauc-v6switch/
 | MinGW 头文件不完整 / INetCfg（COM）复杂度超预期 | M1/M2 延期 | 内嵌 COM 接口声明；兜底降级：DLL 内 netsh 子进程 |
 | nat64.net 不可达（网络策略封锁/服务下线） | 切换后无法访问 IPv4 资源 | DNS 先设、IPv4 后禁；`v6_reset` 兜底；可编辑 `config.yaml` 换用其他节点（Trex / level66 等，取消注释即启用） |
 | 校园 IPv6 无默认路由（`64:ff9b::/96` 不可达，§1.1 环境假设不成立） | DNS64 合成地址无法翻译，切换后 IPv4 资源全断；**换任何预设节点均无效**，易误判为工具缺陷 | 验收第 0 条前置确认 `route print -6`；确认无路由即判定该环境不适用本工具，非缺陷 |
-| 切换失败/断网后需还原 | 用户锁死 v6-only | 工具本地运行、不依赖网络，重启 `v6switch.exe` 用 GUI `v6_reset` 恢复默认；必要时用系统"网络和 Internet 设置"手工恢复 |
+| 切换失败/断网后需还原 | 用户锁死 v6-only | IPv6 外网可达时重启 `v6switch.exe` 用 GUI `v6_reset` 恢复默认；若 IPv6 外网已不可达，启动自检（FR-9）会拦截 GUI，此时用系统"网络和 Internet 设置"手工恢复 IPv4 绑定/DNS，或使用开发期 CLI `reset`（需管理员，不随包分发） |
+| 启动连通性自检误拦（探测目标过滤 ICMPv6 / 本机 ping 异常） | IPv6 实际可用却无法进入主界面 | 探测目标为公共 DNS（默认 `2400:3200::1`）且为 `connectivity.py` 模块常量，可按校园网环境调整；判定与 DLL 解耦，必要时可替换为 TCP 探测 |
 | 安全软件拦截修改 | 操作失败 | 明确报错并提示放行 |
 | 操作非目标适配器（期间接口增删、索引复用） | 其他网络受损 | 单接口作用域 + 二次确认；`core_ops` 执行前 `if_index`↔`name` 配对二次校验，不符拒绝执行 |
 | 仅适配 Windows | 跨平台不可用 | 明确平台约束（CAUC 场景以 Windows 为主） |
-| PyInstaller 单文件 exe 每次启动解压 Tcl/Tk 到 `%TEMP%` | 交付体验 | 已改用 **onedir 就地运行**：无启动解压、启动更稳定；代价是分发为约 27.1MB 的目录（69 个文件），不再单文件便携 |
+| PyInstaller 单文件 exe 每次启动解压 Tcl/Tk 到 `%TEMP%` | 交付体验 | 已改用 **onedir 就地运行**：无启动解压、启动更稳定；代价是分发为约 27MB 的目录（68 个文件），不再单文件便携 |
 
 ---
 

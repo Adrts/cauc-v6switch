@@ -1,7 +1,8 @@
 """生成 build/compile_commands.json，供 clangd 使用。
 
 由根 Makefile 的 `compile-db` 目标调用。仅依赖标准库，不进入应用依赖。
-每个源文件对应一条与 Makefile 编译命令一致的条目（clangd 需要 -I/-D 与目标平台选项）。
+每个源文件对应一条与 Makefile 编译命令一致的条目（clangd 需要 -I/-D 与目标平台选项）；
+目标文件路径保留源码子目录（build/obj/util/error.o），与 Makefile 的构建布局一致。
 """
 
 from __future__ import annotations
@@ -39,7 +40,12 @@ def main() -> int:
         if not src.is_absolute():
             src = root / src
         src = src.resolve()
-        obj = root / "build" / "obj" / (src.stem + ".o")
+        # 保留 v6core/src 下的子目录结构，避免与同名源文件的目标文件冲突
+        try:
+            rel = src.relative_to(root / "v6core" / "src")
+        except ValueError:
+            rel = Path(src.name)
+        obj = root / "build" / "obj" / rel.with_suffix(".o")
         argv = [
             args.cxx,
             *base_flags,

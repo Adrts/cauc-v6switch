@@ -18,7 +18,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any, Callable
 
-from . import admin, core_ops
+from . import admin, core_ops, connectivity
 from .bindings.v6core import V6Core, V6DllNotFound, V6Error
 from .presets import ConfigError, load_dns64
 
@@ -637,7 +637,7 @@ class MainWindow:
 
 
 def run() -> int:
-    """GUI 入口：提权自检 → 加载 DLL（缺失弹窗）→ 主窗口。"""
+    """GUI 入口：提权自检 → IPv6 外网连通性自检 → 加载 DLL（缺失弹窗）→ 主窗口。"""
     admin.ensure_admin(["v6switch"], gui=True)
 
     # Tk 不自动声明 DPI 感知；Windows 下声明后由系统按缩放比例渲染，避免位图拉伸发虚
@@ -647,7 +647,21 @@ def run() -> int:
         pass
 
     root = tk.Tk()
-    root.withdraw()  # 先隐藏，DLL 加载失败弹窗后不残留空窗口
+    root.withdraw()  # 先隐藏，后续弹窗后不残留空窗口
+
+    # 有 IPv6 地址不代表外网可达：不通则不进入主界面（避免误判链路可用）
+    if not connectivity.ping_ipv6():
+        messagebox.showerror(
+            "IPv6 外网不通",
+            "检测到本机无法连通 IPv6 外网"
+            f"（探测目标 {connectivity.PING_TARGET}）。\n\n"
+            "本机可能未获取到可用的 IPv6 地址，或校园网 IPv6 出口不可达。\n"
+            "请检查网络后重新打开本程序。",
+            parent=root,
+        )
+        root.destroy()
+        return 2
+
     try:
         core = V6Core()
     except V6DllNotFound as exc:
